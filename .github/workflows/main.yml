@@ -1,0 +1,86 @@
+name: Build and Deploy wasmdroid to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Emscripten (WASM toolchain)
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 'latest'
+
+      - name: Install dependencies
+        run: |
+          if [ -f package.json ]; then
+            npm ci || npm install
+          fi
+
+      - name: Build wasmdroid
+        run: |
+          # রিপোতে package.json থাকলে npm build, নাহলে emcmake/make
+          if grep -q '"build"' package.json 2>/dev/null; then
+            npm run build
+          elif [ -f Makefile ]; then
+            emmake make
+          elif [ -f CMakeLists.txt ]; then
+            emcmake cmake -B build
+            emmake make -C build
+          else
+            echo "⚠️ No recognized build system, skipping build"
+          fi
+
+      - name: Prepare Pages artifact
+        run: |
+          mkdir -p _site
+          # Build output ফোল্ডার খুঁজে বের করে কপি করা
+          for dir in dist build out public www; do
+            if [ -d "$dir" ]; then
+              cp -r "$dir"/* _site/ 2>/dev/null || true
+            fi
+          done
+          # রুটে index.html থাকলে সেটাও কপি
+          [ -f index.html ] && cp index.html _site/ || true
+          [ -f index.wasm ] && cp index.wasm _site/ || true
+          echo "--- _site contents ---"
+          ls -la _site
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
