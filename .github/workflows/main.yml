@@ -1,4 +1,4 @@
-name: Build unsigned IPA (WKWebView shell with Desktop UA spoof)
+name: Build unsigned IPA (wasmdroid max-memory + JIT entitlements)
 
 on:
   workflow_dispatch:
@@ -9,13 +9,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Generate minimal Xcode project
+      - name: Generate Xcode project + entitlements
         run: |
           mkdir -p App && cd App
 
           cat > App.swift <<'EOF'
           import SwiftUI
           import WebKit
+          import UIKit
 
           @main
           struct WasmDroidApp: App {
@@ -28,8 +29,8 @@ jobs:
               func makeUIView(context: Context) -> WKWebView {
                   let config = WKWebViewConfiguration()
                   config.allowsInlineMediaPlayback = true
+                  config.websiteDataStore = .default()
 
-                  // 🔧 iPhone/iPad ডিটেকশন বাইপাসের জন্য Desktop Chrome UA
                   let desktopUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
                   let js = """
@@ -37,6 +38,8 @@ jobs:
                   Object.defineProperty(navigator, 'userAgent', { get: () => '\(desktopUA)' });
                   Object.defineProperty(navigator, 'vendor', { get: () => 'Google Inc.' });
                   Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 0 });
+                  window.addEventListener('error', e => { console.log('WASMDROID_ERR:', e.message); });
+                  window.addEventListener('unhandledrejection', e => { console.log('WASMDROID_REJ:', e.reason); });
                   """
                   let script = WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: false)
                   config.userContentController.addUserScript(script)
@@ -51,6 +54,24 @@ jobs:
               }
               func updateUIView(_ uiView: WKWebView, context: Context) {}
           }
+          EOF
+
+          cat > App.entitlements <<'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+            "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>get-task-allow</key><true/>
+            <key>platform-application</key><true/>
+            <key>com.apple.private.security.no-sandbox</key><true/>
+            <key>com.apple.security.cs.allow-jit</key><true/>
+            <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+            <key>dynamic-codesigning</key><true/>
+            <key>com.apple.developer.kernel.increased-memory-limit</key><true/>
+            <key>com.apple.developer.kernel.extended-virtual-addressing</key><true/>
+          </dict>
+          </plist>
           EOF
 
           cat > project.yml <<'EOF'
@@ -78,6 +99,7 @@ jobs:
               settings:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.example.wasmdroid
+                  CODE_SIGN_ENTITLEMENTS: App.entitlements
                   CODE_SIGNING_ALLOWED: NO
                   CODE_SIGNING_REQUIRED: NO
                   CODE_SIGN_IDENTITY: ""
@@ -86,7 +108,7 @@ jobs:
                   embed: false
           EOF
 
-          brew install xcodegen
+          brew install xcodegen ldid
           xcodegen generate
 
       - name: Build unsigned .app
@@ -104,11 +126,20 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             build
 
-      - name: Package unsigned IPA
+      - name: Embed entitlements with ldid + package IPA
         run: |
           cd App
           APP=$(find build/Build/Products/Release-iphoneos -name '*.app' -maxdepth 1 | head -1)
           test -d "$APP"
+
+          BIN="$APP/App"
+          if [ -f "$BIN" ]; then
+            ldid -SApp.entitlements "$BIN"
+            echo "=== embedded entitlements ==="
+            ldid -e "$BIN" | head -40
+          fi
+
+          rm -rf Payload App-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP" Payload/
           zip -qr App-unsigned.ipa Payload
