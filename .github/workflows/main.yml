@@ -1,4 +1,4 @@
-name: wasmdroid — build & deploy (GitHub Pages attempt)
+name: wasmdroid — build & deploy
 
 on:
   push:
@@ -23,16 +23,14 @@ jobs:
         with:
           submodules: recursive
 
-      # setup-node এখানে শুধু Node runtime-এর জন্য (assemble-site.mjs চালায়)।
-      # cache: 'npm' নেই — কারণ রুটে package-lock.json নেই।
-      - name: Setup Node.js (no npm cache)
+      # assemble-site.mjs (Node) চালায়, কিন্তু npm cache নেই — তাই cache: 'npm' নেই।
+      - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      # ⚠️ এই env vars গুলো wasmdroid-এর build-site.sh বাধ্যতামূলকভাবে চায়।
-      # GitHub repo → Settings → Variables → Actions-এ এগুলো সেট করুন।
-      - name: Build site
+      # ⚠️ নিচের ৬টা var repo → Settings → Variables → Actions-এ সেট করা আবশ্যক।
+      - name: Verify required build inputs are set
         env:
           WASMDROID_ANDROID_KERNEL: ${{ vars.WASMDROID_ANDROID_KERNEL }}
           WASMDROID_IMAGE_DIR: ${{ vars.WASMDROID_IMAGE_DIR }}
@@ -40,11 +38,35 @@ jobs:
           KW_DISTROS: ${{ vars.KW_DISTROS }}
           KW_GL: ${{ vars.KW_GL }}
           RELAY_BIN_DIR: ${{ vars.RELAY_BIN_DIR }}
+        run: |
+          missing=0
+          for v in WASMDROID_ANDROID_KERNEL WASMDROID_IMAGE_DIR KW_KERNEL KW_DISTROS KW_GL RELAY_BIN_DIR; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::$v সেট করা নেই — wasmdroid রিপোতে এই প্রি-বিল্ট ফাইলগুলো দেওয়া নেই; unkernel/guest টুলিং দিয়ে আগে বানাতে হবে।"
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Build site
+        env:
+          WASMDROID_ANDROID_KERNEL: ${{ vars.WASMDROID_ANDROID_KERNEL }}
+          WASMDROID_ANDROID_KERNEL_SHA256: ${{ vars.WASMDROID_ANDROID_KERNEL_SHA256 }}
+          WASMDROID_IMAGE_DIR: ${{ vars.WASMDROID_IMAGE_DIR }}
+          KW_KERNEL: ${{ vars.KW_KERNEL }}
+          KW_DISTROS: ${{ vars.KW_DISTROS }}
+          KW_GL: ${{ vars.KW_GL }}
+          RELAY_BIN_DIR: ${{ vars.RELAY_BIN_DIR }}
+          TURNSTILE_KEY: ${{ vars.TURNSTILE_KEY }}
+          KW_WISP: ${{ vars.KW_WISP }}
+          PREV_SITE: ${{ vars.PREV_SITE }}
+          RELEASE_DATE: ${{ vars.RELEASE_DATE }}
+          REMAP_JSON: ${{ vars.REMAP_JSON }}
           WASMDROID_UNKERNEL: ./unkernel
           SITE_DIR: site/dist
         run: |
           bash site/build-site.sh
-          echo "--- build output ---"
+          echo "--- site/dist contents ---"
           ls -la site/dist
 
       - name: Upload Pages artifact
@@ -59,6 +81,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
