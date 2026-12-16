@@ -1,4 +1,4 @@
-name: Build unsigned IPA (WKWebView shell for wasmdroid)
+name: Build unsigned IPA (WKWebView shell for wasmdroid, fixed)
 
 on:
   workflow_dispatch:
@@ -13,12 +13,13 @@ jobs:
         run: |
           mkdir -p App && cd App
 
+          # 🔧 @main struct-এর নাম বদলে WasmDroidApp করা হলো
           cat > App.swift <<'EOF'
           import SwiftUI
           import WebKit
 
           @main
-          struct App: App {
+          struct WasmDroidApp: App {
               var body: some Scene {
                   WindowGroup { WebView() }
               }
@@ -34,24 +35,7 @@ jobs:
           }
           EOF
 
-          cat > Info.plist <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-            "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleIdentifier</key><string>com.example.wasmdroid</string>
-            <key>CFBundleName</key><string>WasmDroid</string>
-            <key>CFBundleShortVersionString</key><string>1.0</string>
-            <key>CFBundleVersion</key><string>1</string>
-            <key>LSRequiresIPhoneOS</key><true/>
-            <key>UILaunchScreen</key><dict/>
-            <key>NSAppTransportSecurity</key>
-            <dict><key>NSAllowsArbitraryLoads</key><true/></dict>
-          </dict>
-          </plist>
-          EOF
-
+          # 🔧 আলাদা Info.plist ফাইল বাদ — XcodeGen নিজেই বানাবে
           cat > project.yml <<'EOF'
           name: App
           options:
@@ -65,11 +49,24 @@ jobs:
               sources: [App.swift]
               info:
                 path: Info.plist
+                properties:
+                  CFBundleIdentifier: com.example.wasmdroid
+                  CFBundleName: WasmDroid
+                  CFBundleShortVersionString: "1.0"
+                  CFBundleVersion: "1"
+                  LSRequiresIPhoneOS: true
+                  UILaunchScreen: {}
+                  NSAppTransportSecurity:
+                    NSAllowsArbitraryLoads: true
               settings:
                 base:
                   PRODUCT_BUNDLE_IDENTIFIER: com.example.wasmdroid
                   CODE_SIGNING_ALLOWED: NO
                   CODE_SIGNING_REQUIRED: NO
+                  CODE_SIGN_IDENTITY: ""
+              dependencies:
+                - framework: WebKit.framework
+                  embed: false
           EOF
 
           brew install xcodegen
@@ -87,6 +84,7 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             build
 
       - name: Package unsigned IPA
