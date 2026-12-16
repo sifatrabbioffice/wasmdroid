@@ -1,4 +1,4 @@
-name: wasmdroid — full build (single complete workflow, v2)
+name: wasmdroid — full build (single complete workflow, v3)
 
 on:
   push:
@@ -28,10 +28,6 @@ jobs:
           git submodule update --init --recursive
           echo "=== unkernel tree (maxdepth 3) ==="
           find unkernel -maxdepth 3 -type f 2>/dev/null | sort | head -200
-          echo "=== unkernel/guest ==="
-          ls -la unkernel/guest/ 2>/dev/null || echo "guest MISSING"
-          echo "=== unkernel/kernel ==="
-          ls -la unkernel/kernel/ 2>/dev/null || echo "kernel MISSING"
 
       - name: Setup Node.js 20 (no npm cache)
         uses: actions/setup-node@v4
@@ -43,22 +39,12 @@ jobs:
         with:
           go-version: '1.26.4'
 
-      - name: Install Emscripten (emcc)
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: 'latest'
-
-      - name: Install build tools (cmake, make, wabt, binaryen, curl, jq)
+      - name: Install build tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake make pkg-config \
             wabt binaryen jq unzip curl ca-certificates
-          echo "emcc: $(emcc --version | head -1 || echo MISSING)"
-          echo "wasm-opt: $(wasm-opt --version 2>&1 | head -1 || echo MISSING)"
-          echo "wasm2wat: $(wasm2wat --version 2>&1 | head -1 || echo MISSING)"
-          echo "node: $(node --version)"
-          echo "go: $(go version)"
 
       - name: Download release v0.0.1 assets
         run: |
@@ -81,35 +67,17 @@ jobs:
           mkdir -p release-assets/relay-bin
           if [ -f relay/build.sh ]; then
             chmod +x relay/build.sh
-            bash relay/build.sh release-assets/relay-bin || echo "::warning::relay build failed"
+            bash relay/build.sh release-assets/relay-bin
           else
-            echo "::warning::relay/build.sh not found"
+            echo "::error::relay/build.sh not found — RELAY_BIN_DIR cannot be produced"
+            exit 1
           fi
-          echo "=== relay-bin ==="
-          ls -la release-assets/relay-bin || true
-
-      - name: Try building unkernel guest/kernel tools (best effort)
-        run: |
-          set +e
-          if [ -x unkernel/guest/build.sh ]; then
-            echo "== running unkernel/guest/build.sh =="
-            (cd unkernel/guest && bash build.sh) 2>&1 | tee -a guest-build.log
-          else
-            echo "::notice::unkernel/guest/build.sh not present or not executable"
-            ls -la unkernel/guest/ 2>/dev/null
-          fi
-          if [ -x unkernel/kernel/build.sh ]; then
-            echo "== running unkernel/kernel/build.sh =="
-            (cd unkernel/kernel && bash build.sh) 2>&1 | tee -a kernel-build.log
-          else
-            echo "::notice::unkernel/kernel/build.sh not present or not executable"
-            ls -la unkernel/kernel/ 2>/dev/null
-          fi
+          ls -la release-assets/relay-bin
 
       - name: Make build-site.sh executable
         run: chmod +x site/build-site.sh
 
-      - name: Run build-site.sh with full debug trace
+      - name: Run build-site.sh (fail loudly, no `|| true`)
         env:
           WASMDROID_ANDROID_KERNEL: release-assets/page/_android/unkernel.wasm
           WASMDROID_ANDROID_KERNEL_SHA256: ${{ vars.WASMDROID_ANDROID_KERNEL_SHA256 }}
@@ -122,31 +90,27 @@ jobs:
           SITE_DIR: site/dist
         run: |
           set -o pipefail
-          bash -x site/build-site.sh 2>&1 | tee build.log || true
-          echo "=== last 60 lines of build.log ==="
-          tail -60 build.log || true
+          bash -x site/build-site.sh 2>&1 | tee build.log
 
-      - name: Diagnose — show what command likely failed (127)
-        if: always()
+      - name: Verify site/dist exists before upload
         run: |
-          echo "=== which tools ==="
-          for t in node go emcc cmake make wasm-opt wasm2wat python3 cargo rustc; do
-            printf "%-10s -> %s\n" "$t" "$(command -v $t 2>/dev/null || echo NOT FOUND)"
-          done
-          echo "=== site/dist ==="
-          ls -la site/dist 2>/dev/null || echo "site/dist missing"
+          if [ ! -d site/dist ]; then
+            echo "::error::site/dist was not created by build-site.sh — check build.log for the exact missing input"
+            echo "--- last 80 lines of build.log ---"
+            tail -80 build.log || true
+            exit 1
+          fi
+          echo "=== site/dist contents ==="
+          ls -la site/dist
 
-      - name: Upload build logs and guest/kernel logs (always)
+      - name: Upload build log (always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
-          path: |
-            build.log
-            guest-build.log
-            kernel-build.log
+          name: build-log
+          path: build.log
 
-      - name: Upload Pages artifact (only on success)
+      - name: Upload Pages artifact (only if site/dist exists)
         if: success()
         uses: actions/upload-pages-artifact@v3
         with:
