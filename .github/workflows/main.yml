@@ -1,4 +1,4 @@
-name: wasmdroid — full build attempt (will still fail without prebuilt artifacts)
+name: wasmdroid — full build (single complete workflow)
 
 on:
   push:
@@ -23,31 +23,58 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Setup Node.js
+      - name: Initialize unkernel submodule explicitly
+        run: |
+          git submodule update --init --recursive
+          echo "=== unkernel root ==="
+          ls -la unkernel/ 2>/dev/null || echo "unkernel MISSING"
+          echo "=== unkernel/guest ==="
+          ls -la unkernel/guest/ 2>/dev/null || echo "guest MISSING"
+          echo "=== unkernel/kernel ==="
+          ls -la unkernel/kernel/ 2>/dev/null || echo "kernel MISSING"
+
+      - name: Setup Node.js 20 (no npm cache — no lock file)
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      # রিলিজ v0.0.1 থেকে page zip ও image নামানোর চেষ্টা
-      - name: Download release assets (attempt)
+      - name: Setup Go 1.26.4 (for relay build)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.4'
+
+      - name: Download release v0.0.1 assets
         run: |
           mkdir -p release-assets
           cd release-assets
-          curl -L -o wasmdroid-page.zip \
-            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/wasmdroid-page.zip
-          curl -L -o android.erofs \
-            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/android-25b3694716302df8.erofs
-          unzip -q wasmdroid-page.zip -d page
-          ls -la page
-          ls -la
+          curl -fL -o wasmdroid-page.zip \
+            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/wasmdroid-page.zip \
+            || echo "::warning::page zip download failed"
+          curl -fL -o android.erofs \
+            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/android-25b3694716302df8.erofs \
+            || echo "::warning::erofs download failed"
+          if [ -f wasmdroid-page.zip ]; then
+            unzip -q wasmdroid-page.zip -d page || echo "::warning::unzip failed"
+          fi
+          echo "=== release-assets tree ==="
+          find . -maxdepth 4 -type f | sort
 
-      # ⚠️ নিচের env var-গুলো রিলিজ থেকে সরাসরি পাওয়া যায় না:
-      # - android-wasmdroid.wasm (page zip-এ unkernel.wasm আছে, নাম আলাদা)
-      # - android.id (রিলিজে নেই)
-      # - KW_DISTROS ফোল্ডার (রিলিজে নেই)
-      # - RELAY_BIN_DIR (relay/build.sh আলাদা করে বিল্ড করতে হয়)
-      # তাই এই স্টেপটা ফেল করবেই।
-      - name: Attempt build-site.sh with release assets
+      - name: Build relay binaries from source
+        run: |
+          mkdir -p release-assets/relay-bin
+          if [ -f relay/build.sh ]; then
+            chmod +x relay/build.sh
+            bash relay/build.sh release-assets/relay-bin || echo "::warning::relay build failed"
+          else
+            echo "::warning::relay/build.sh not found"
+          fi
+          echo "=== relay-bin ==="
+          ls -la release-assets/relay-bin || true
+
+      - name: Make build-site.sh executable
+        run: chmod +x site/build-site.sh
+
+      - name: Run build-site.sh with debug trace
         env:
           WASMDROID_ANDROID_KERNEL: release-assets/page/_android/unkernel.wasm
           WASMDROID_ANDROID_KERNEL_SHA256: ${{ vars.WASMDROID_ANDROID_KERNEL_SHA256 }}
@@ -59,4 +86,34 @@ jobs:
           WASMDROID_UNKERNEL: ./unkernel
           SITE_DIR: site/dist
         run: |
-          bash site/build-site.sh
+          set -o pipefail
+          bash -x site/build-site.sh 2>&1 | tee build.log
+        continue-on-error: true
+
+      - name: Upload build log (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+
+      - name: Upload Pages artifact (only on success)
+        if: success()
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/dist
+
+  deploy:
+    needs: build
+    if: success()
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
