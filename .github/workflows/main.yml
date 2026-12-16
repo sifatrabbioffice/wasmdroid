@@ -1,4 +1,4 @@
-name: wasmdroid — full build (single complete workflow)
+name: wasmdroid — full build (single complete workflow, v2)
 
 on:
   push:
@@ -26,14 +26,14 @@ jobs:
       - name: Initialize unkernel submodule explicitly
         run: |
           git submodule update --init --recursive
-          echo "=== unkernel root ==="
-          ls -la unkernel/ 2>/dev/null || echo "unkernel MISSING"
+          echo "=== unkernel tree (maxdepth 3) ==="
+          find unkernel -maxdepth 3 -type f 2>/dev/null | sort | head -200
           echo "=== unkernel/guest ==="
           ls -la unkernel/guest/ 2>/dev/null || echo "guest MISSING"
           echo "=== unkernel/kernel ==="
           ls -la unkernel/kernel/ 2>/dev/null || echo "kernel MISSING"
 
-      - name: Setup Node.js 20 (no npm cache — no lock file)
+      - name: Setup Node.js 20 (no npm cache)
         uses: actions/setup-node@v4
         with:
           node-version: '20'
@@ -42,6 +42,23 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.4'
+
+      - name: Install Emscripten (emcc)
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 'latest'
+
+      - name: Install build tools (cmake, make, wabt, binaryen, curl, jq)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake make pkg-config \
+            wabt binaryen jq unzip curl ca-certificates
+          echo "emcc: $(emcc --version | head -1 || echo MISSING)"
+          echo "wasm-opt: $(wasm-opt --version 2>&1 | head -1 || echo MISSING)"
+          echo "wasm2wat: $(wasm2wat --version 2>&1 | head -1 || echo MISSING)"
+          echo "node: $(node --version)"
+          echo "go: $(go version)"
 
       - name: Download release v0.0.1 assets
         run: |
@@ -71,10 +88,28 @@ jobs:
           echo "=== relay-bin ==="
           ls -la release-assets/relay-bin || true
 
+      - name: Try building unkernel guest/kernel tools (best effort)
+        run: |
+          set +e
+          if [ -x unkernel/guest/build.sh ]; then
+            echo "== running unkernel/guest/build.sh =="
+            (cd unkernel/guest && bash build.sh) 2>&1 | tee -a guest-build.log
+          else
+            echo "::notice::unkernel/guest/build.sh not present or not executable"
+            ls -la unkernel/guest/ 2>/dev/null
+          fi
+          if [ -x unkernel/kernel/build.sh ]; then
+            echo "== running unkernel/kernel/build.sh =="
+            (cd unkernel/kernel && bash build.sh) 2>&1 | tee -a kernel-build.log
+          else
+            echo "::notice::unkernel/kernel/build.sh not present or not executable"
+            ls -la unkernel/kernel/ 2>/dev/null
+          fi
+
       - name: Make build-site.sh executable
         run: chmod +x site/build-site.sh
 
-      - name: Run build-site.sh with debug trace
+      - name: Run build-site.sh with full debug trace
         env:
           WASMDROID_ANDROID_KERNEL: release-assets/page/_android/unkernel.wasm
           WASMDROID_ANDROID_KERNEL_SHA256: ${{ vars.WASMDROID_ANDROID_KERNEL_SHA256 }}
@@ -87,15 +122,29 @@ jobs:
           SITE_DIR: site/dist
         run: |
           set -o pipefail
-          bash -x site/build-site.sh 2>&1 | tee build.log
-        continue-on-error: true
+          bash -x site/build-site.sh 2>&1 | tee build.log || true
+          echo "=== last 60 lines of build.log ==="
+          tail -60 build.log || true
 
-      - name: Upload build log (always)
+      - name: Diagnose — show what command likely failed (127)
+        if: always()
+        run: |
+          echo "=== which tools ==="
+          for t in node go emcc cmake make wasm-opt wasm2wat python3 cargo rustc; do
+            printf "%-10s -> %s\n" "$t" "$(command -v $t 2>/dev/null || echo NOT FOUND)"
+          done
+          echo "=== site/dist ==="
+          ls -la site/dist 2>/dev/null || echo "site/dist missing"
+
+      - name: Upload build logs and guest/kernel logs (always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: build.log
+          name: build-logs
+          path: |
+            build.log
+            guest-build.log
+            kernel-build.log
 
       - name: Upload Pages artifact (only on success)
         if: success()
