@@ -1,4 +1,4 @@
-name: wasmdroid — full build (single complete workflow, v4)
+name: wasmdroid — full build (single complete workflow, v5)
 
 on:
   push:
@@ -26,15 +26,23 @@ jobs:
       - name: Initialize unkernel submodule explicitly
         run: |
           git submodule update --init --recursive
-          echo "=== unkernel tree (maxdepth 3) ==="
-          find unkernel -maxdepth 3 -type f 2>/dev/null | sort | head -200
+          git -C unkernel log -1 --oneline || true
 
-      - name: Setup Node.js 20 (no npm cache)
+      # unkernel/package.json: engines.node ">=24.20"
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
 
-      - name: Setup Go 1.26.4 (relay build asks for exactly this)
+      # 🔧 exit 127 এর আসল ফিক্স: pnpm 12.14.0 (packageManager) ইনস্টল
+      - name: Enable Corepack + activate pnpm 12.14.0
+        run: |
+          corepack enable
+          corepack prepare pnpm@12.14.0 --activate
+          echo "node: $(node --version)"
+          echo "pnpm: $(pnpm --version)"
+
+      - name: Setup Go 1.26.4 (relay build)
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.4'
@@ -62,20 +70,20 @@ jobs:
           echo "=== release-assets tree ==="
           find . -maxdepth 4 -type f | sort
 
-      # 🔧 এখানেই আসল ফিক্স: OUT রিপোর বাইরে (/tmp/...)
       - name: Build relay binaries (OUT outside repo)
         run: |
           OUT=/tmp/wasmdroid-relay-bin
-          echo "Repo root: $GITHUB_WORKSPACE"
-          echo "Relay OUT:  $OUT"
-          case "$OUT" in
-            "$GITHUB_WORKSPACE"/*) echo "::error::OUT is inside repo, refusing"; exit 1 ;;
-          esac
           mkdir -p "$OUT"
           chmod +x relay/build.sh
           bash relay/build.sh "$OUT"
-          echo "=== relay OUT contents ==="
           ls -la "$OUT"
+
+      # build-site.sh নিজে pnpm install করে না — আগে করতে হবে
+      - name: Install unkernel workspace dependencies (pnpm)
+        run: |
+          cd unkernel
+          pnpm install --frozen-lockfile
+          echo "=== node_modules ready ==="
 
       - name: Make build-site.sh executable
         run: chmod +x site/build-site.sh
@@ -88,7 +96,6 @@ jobs:
           KW_KERNEL: release-assets/page/assets/unkernel-default.wasm
           KW_DISTROS: release-assets/page/assets/distros
           KW_GL: release-assets/page/assets/virgl
-          # 🔧 রিলে আউটপুটও রিপোর বাইরের পাথই
           RELAY_BIN_DIR: /tmp/wasmdroid-relay-bin
           WASMDROID_UNKERNEL: ./unkernel
           SITE_DIR: site/dist
@@ -99,18 +106,21 @@ jobs:
       - name: Verify site/dist exists before upload
         run: |
           if [ ! -d site/dist ]; then
-            echo "::error::site/dist was not created — check build.log for the exact missing input"
+            echo "::error::site/dist was not created — check logs/build-site.log"
+            tail -80 logs/build-site.log 2>/dev/null || true
             tail -80 build.log || true
             exit 1
           fi
           ls -la site/dist
 
-      - name: Upload build log (always)
+      - name: Upload build logs (always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: build.log
+          name: build-logs
+          path: |
+            build.log
+            logs/build-site.log
 
       - name: Upload Pages artifact (only if site/dist exists)
         if: success()
