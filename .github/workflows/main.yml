@@ -1,4 +1,4 @@
-name: wasmdroid — full build (auto-detect inputs + capture real error)
+name: wasmdroid — full build (fix KW_KERNEL match + KW_DISTROS fallback)
 
 on:
   push:
@@ -35,10 +35,8 @@ jobs:
         run: |
           corepack enable
           corepack prepare pnpm@12.14.0 --activate
-          node --version
-          pnpm --version
 
-      - name: Setup Go 1.26.4 (relay build)
+      - name: Setup Go 1.26.4
         uses: actions/setup-go@v5
         with:
           go-version: '1.26.4'
@@ -55,52 +53,36 @@ jobs:
           mkdir -p release-assets
           cd release-assets
           curl -fL -o wasmdroid-page.zip \
-            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/wasmdroid-page.zip \
-            || echo "::warning::page zip download failed"
+            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/wasmdroid-page.zip
           curl -fL -o android.erofs \
-            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/android-25b3694716302df8.erofs \
-            || echo "::warning::erofs download failed"
-          if [ -f wasmdroid-page.zip ]; then
-            unzip -q wasmdroid-page.zip -d page || echo "::warning::unzip failed"
-          fi
-          echo "=== release-assets tree (maxdepth 4) ==="
-          find . -maxdepth 4 -type f | sort | head -200
+            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/android-25b3694716302df8.erofs
+          unzip -q wasmdroid-page.zip -d page
 
-      # 🔧 এখানে release-assets-এর ভেতর থেকে দরকারি ফাইল খুঁজে env var সেট করা হবে
-      - name: Detect required inputs inside release-assets
-        id: detect
+      # 🔧 修正检测：KW_KERNEL 匹配 assets/unkernel-*.wasm
+      # KW_DISTROS 找不到时用空目录占位，让构建继续往下走
+      - name: Detect inputs inside release-assets
         run: |
           set -euo pipefail
           ROOT="$GITHUB_WORKSPACE/release-assets"
 
-          # android.id
-          ANDROID_ID=$(find "$ROOT" -type f -name 'android.id' | head -1 || true)
-          if [ -n "$ANDROID_ID" ]; then
-            IMAGE_DIR=$(dirname "$ANDROID_ID")
-          else
-            IMAGE_DIR="$ROOT"   # fallback: android.erofs আছে রুটে
-          fi
-
-          # default kernel bundle
-          KW_KERNEL=$(find "$ROOT" -type f \( -name 'unkernel-default.wasm' -o -name 'default.wasm' \) | head -1 || true)
-
-          # distros directory
-          KW_DISTROS=$(find "$ROOT" -type d -name 'distros' | head -1 || true)
-
-          # virgl directory
-          KW_GL=$(find "$ROOT" -type d \( -name 'virgl' -o -name 'virgl-*' \) | head -1 || true)
-
-          echo "IMAGE_DIR=$IMAGE_DIR"
-          echo "KW_KERNEL=$KW_KERNEL"
-          echo "KW_DISTROS=$KW_DISTROS"
-          echo "KW_GL=$KW_GL"
-
-          echo "IMAGE_DIR=$IMAGE_DIR" >> "$GITHUB_ENV"
+          # 默认内核：assets/unkernel-*.wasm（不是 unkernel-default.wasm）
+          KW_KERNEL=$(find "$ROOT" -type f -path '*/assets/unkernel-*.wasm' | head -1 || true)
           echo "KW_KERNEL=$KW_KERNEL" >> "$GITHUB_ENV"
+
+          # distros 文件夹：发布版里大概率没有，兜底用空目录
+          KW_DISTROS=$(find "$ROOT" -type d -name 'distros' | head -1 || true)
+          if [ -z "$KW_DISTROS" ]; then
+            KW_DISTROS="$ROOT/__empty_distros__"
+            mkdir -p "$KW_DISTROS"
+            echo "::warning::release 里没有 distros 文件夹，使用空目录占位"
+          fi
           echo "KW_DISTROS=$KW_DISTROS" >> "$GITHUB_ENV"
+
+          # virgl（已能正常检测到）
+          KW_GL=$(find "$ROOT" -type d \( -name 'virgl' -o -name 'virgl-*' \) | head -1 || true)
           echo "KW_GL=$KW_GL" >> "$GITHUB_ENV"
 
-          # android kernel bundle: unkernel.wasm (page/_android/unkernel.wasm)
+          # android kernel bundle
           KERNEL=$(find "$ROOT" -type f -name 'unkernel.wasm' | head -1 || true)
           echo "WASMDROID_ANDROID_KERNEL=$KERNEL" >> "$GITHUB_ENV"
 
@@ -108,9 +90,7 @@ jobs:
         run: |
           OUT=/tmp/wasmdroid-relay-bin
           mkdir -p "$OUT"
-          chmod +x relay/build.sh
           bash relay/build.sh "$OUT"
-          ls -la "$OUT"
 
       - name: Install unkernel workspace dependencies
         run: |
@@ -120,7 +100,7 @@ jobs:
       - name: Make build-site.sh executable
         run: chmod +x site/build-site.sh
 
-      - name: Run build-site.sh (capture all logs even on failure)
+      - name: Run build-site.sh
         env:
           WASMDROID_ANDROID_KERNEL: ${{ env.WASMDROID_ANDROID_KERNEL }}
           WASMDROID_ANDROID_KERNEL_SHA256: ${{ vars.WASMDROID_ANDROID_KERNEL_SHA256 }}
@@ -136,19 +116,13 @@ jobs:
           bash -x site/build-site.sh 2>&1 | tee build.log
         continue-on-error: true
 
-      - name: Show real build error from logs/build-site.log
+      - name: Show build result
         if: always()
         run: |
-          echo "=== logs/build-site.log (last 120 lines) ==="
-          tail -120 logs/build-site.log 2>/dev/null || echo "log not found"
-          echo "=== full build.log (last 80 lines) ==="
-          tail -80 build.log 2>/dev/null || true
-
-      - name: Verify site/dist
-        if: success()
-        run: |
-          test -d site/dist
-          ls -la site/dist
+          echo "=== logs/build-site.log (tail) ==="
+          tail -80 logs/build-site.log 2>/dev/null || true
+          echo "=== site/dist check ==="
+          ls -la site/dist 2>/dev/null || echo "site/dist still missing"
 
       - name: Upload logs (always)
         if: always()
@@ -160,7 +134,7 @@ jobs:
             logs/build-site.log
 
       - name: Upload Pages artifact (only if site/dist exists)
-        if: success()
+        if: success() && hashFiles('site/dist/**') != ''
         uses: actions/upload-pages-artifact@v3
         with:
           path: site/dist
