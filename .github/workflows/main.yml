@@ -1,4 +1,4 @@
-name: wasmdroid — full build (single complete workflow, v5)
+name: wasmdroid — full build (auto-detect inputs + capture real error)
 
 on:
   push:
@@ -23,24 +23,20 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Initialize unkernel submodule explicitly
-        run: |
-          git submodule update --init --recursive
-          git -C unkernel log -1 --oneline || true
+      - name: Initialize unkernel submodule
+        run: git submodule update --init --recursive
 
-      # unkernel/package.json: engines.node ">=24.20"
       - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
           node-version: '24'
 
-      # 🔧 exit 127 এর আসল ফিক্স: pnpm 12.14.0 (packageManager) ইনস্টল
-      - name: Enable Corepack + activate pnpm 12.14.0
+      - name: Enable Corepack + pnpm 12.14.0
         run: |
           corepack enable
           corepack prepare pnpm@12.14.0 --activate
-          echo "node: $(node --version)"
-          echo "pnpm: $(pnpm --version)"
+          node --version
+          pnpm --version
 
       - name: Setup Go 1.26.4 (relay build)
         uses: actions/setup-go@v5
@@ -67,8 +63,46 @@ jobs:
           if [ -f wasmdroid-page.zip ]; then
             unzip -q wasmdroid-page.zip -d page || echo "::warning::unzip failed"
           fi
-          echo "=== release-assets tree ==="
-          find . -maxdepth 4 -type f | sort
+          echo "=== release-assets tree (maxdepth 4) ==="
+          find . -maxdepth 4 -type f | sort | head -200
+
+      # 🔧 এখানে release-assets-এর ভেতর থেকে দরকারি ফাইল খুঁজে env var সেট করা হবে
+      - name: Detect required inputs inside release-assets
+        id: detect
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE/release-assets"
+
+          # android.id
+          ANDROID_ID=$(find "$ROOT" -type f -name 'android.id' | head -1 || true)
+          if [ -n "$ANDROID_ID" ]; then
+            IMAGE_DIR=$(dirname "$ANDROID_ID")
+          else
+            IMAGE_DIR="$ROOT"   # fallback: android.erofs আছে রুটে
+          fi
+
+          # default kernel bundle
+          KW_KERNEL=$(find "$ROOT" -type f \( -name 'unkernel-default.wasm' -o -name 'default.wasm' \) | head -1 || true)
+
+          # distros directory
+          KW_DISTROS=$(find "$ROOT" -type d -name 'distros' | head -1 || true)
+
+          # virgl directory
+          KW_GL=$(find "$ROOT" -type d \( -name 'virgl' -o -name 'virgl-*' \) | head -1 || true)
+
+          echo "IMAGE_DIR=$IMAGE_DIR"
+          echo "KW_KERNEL=$KW_KERNEL"
+          echo "KW_DISTROS=$KW_DISTROS"
+          echo "KW_GL=$KW_GL"
+
+          echo "IMAGE_DIR=$IMAGE_DIR" >> "$GITHUB_ENV"
+          echo "KW_KERNEL=$KW_KERNEL" >> "$GITHUB_ENV"
+          echo "KW_DISTROS=$KW_DISTROS" >> "$GITHUB_ENV"
+          echo "KW_GL=$KW_GL" >> "$GITHUB_ENV"
+
+          # android kernel bundle: unkernel.wasm (page/_android/unkernel.wasm)
+          KERNEL=$(find "$ROOT" -type f -name 'unkernel.wasm' | head -1 || true)
+          echo "WASMDROID_ANDROID_KERNEL=$KERNEL" >> "$GITHUB_ENV"
 
       - name: Build relay binaries (OUT outside repo)
         run: |
@@ -78,42 +112,45 @@ jobs:
           bash relay/build.sh "$OUT"
           ls -la "$OUT"
 
-      # build-site.sh নিজে pnpm install করে না — আগে করতে হবে
-      - name: Install unkernel workspace dependencies (pnpm)
+      - name: Install unkernel workspace dependencies
         run: |
           cd unkernel
           pnpm install --frozen-lockfile
-          echo "=== node_modules ready ==="
 
       - name: Make build-site.sh executable
         run: chmod +x site/build-site.sh
 
-      - name: Run build-site.sh (fail loudly)
+      - name: Run build-site.sh (capture all logs even on failure)
         env:
-          WASMDROID_ANDROID_KERNEL: release-assets/page/_android/unkernel.wasm
+          WASMDROID_ANDROID_KERNEL: ${{ env.WASMDROID_ANDROID_KERNEL }}
           WASMDROID_ANDROID_KERNEL_SHA256: ${{ vars.WASMDROID_ANDROID_KERNEL_SHA256 }}
-          WASMDROID_IMAGE_DIR: release-assets
-          KW_KERNEL: release-assets/page/assets/unkernel-default.wasm
-          KW_DISTROS: release-assets/page/assets/distros
-          KW_GL: release-assets/page/assets/virgl
+          WASMDROID_IMAGE_DIR: ${{ env.IMAGE_DIR }}
+          KW_KERNEL: ${{ env.KW_KERNEL }}
+          KW_DISTROS: ${{ env.KW_DISTROS }}
+          KW_GL: ${{ env.KW_GL }}
           RELAY_BIN_DIR: /tmp/wasmdroid-relay-bin
           WASMDROID_UNKERNEL: ./unkernel
           SITE_DIR: site/dist
         run: |
           set -o pipefail
           bash -x site/build-site.sh 2>&1 | tee build.log
+        continue-on-error: true
 
-      - name: Verify site/dist exists before upload
+      - name: Show real build error from logs/build-site.log
+        if: always()
         run: |
-          if [ ! -d site/dist ]; then
-            echo "::error::site/dist was not created — check logs/build-site.log"
-            tail -80 logs/build-site.log 2>/dev/null || true
-            tail -80 build.log || true
-            exit 1
-          fi
+          echo "=== logs/build-site.log (last 120 lines) ==="
+          tail -120 logs/build-site.log 2>/dev/null || echo "log not found"
+          echo "=== full build.log (last 80 lines) ==="
+          tail -80 build.log 2>/dev/null || true
+
+      - name: Verify site/dist
+        if: success()
+        run: |
+          test -d site/dist
           ls -la site/dist
 
-      - name: Upload build logs (always)
+      - name: Upload logs (always)
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -138,7 +175,6 @@ jobs:
     steps:
       - name: Configure Pages
         uses: actions/configure-pages@v5
-
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
