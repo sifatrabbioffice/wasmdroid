@@ -1,122 +1,106 @@
-name: Build unsigned IPA (WKWebView wrapper for wasmdroid)
+name: Build unsigned IPA (WKWebView shell for wasmdroid)
 
 on:
   workflow_dispatch:
 
 jobs:
   build:
-    # macOS runner লাগবে, কারণ xcodebuild শুধু macOS-এ চলে
     runs-on: macos-latest
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Create minimal WKWebView Xcode project (no storyboard)
+      - name: Generate minimal Xcode project
         run: |
-          mkdir -p WasmDroidShell
-          cd WasmDroidShell
+          mkdir -p App && cd App
 
-          # ---- Info.plist ----
+          cat > App.swift <<'EOF'
+          import SwiftUI
+          import WebKit
+
+          @main
+          struct App: App {
+              var body: some Scene {
+                  WindowGroup { WebView() }
+              }
+          }
+
+          struct WebView: UIViewRepresentable {
+              func makeUIView(context: Context) -> WKWebView {
+                  let wv = WKWebView()
+                  wv.load(URLRequest(url: URL(string: "https://wasmdroid.dev")!))
+                  return wv
+              }
+              func updateUIView(_ uiView: WKWebView, context: Context) {}
+          }
+          EOF
+
           cat > Info.plist <<'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
             "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleIdentifier</key><string>com.example.wasmdroidshell</string>
-            <key>CFBundleName</key><string>WasmDroidShell</string>
+            <key>CFBundleIdentifier</key><string>com.example.wasmdroid</string>
+            <key>CFBundleName</key><string>WasmDroid</string>
             <key>CFBundleShortVersionString</key><string>1.0</string>
             <key>CFBundleVersion</key><string>1</string>
             <key>LSRequiresIPhoneOS</key><true/>
             <key>UILaunchScreen</key><dict/>
             <key>NSAppTransportSecurity</key>
-            <dict>
-              <key>NSAllowsArbitraryLoads</key><true/>
-            </dict>
+            <dict><key>NSAllowsArbitraryLoads</key><true/></dict>
           </dict>
           </plist>
           EOF
 
-          # ---- SwiftUI entry + WKWebView ----
-          cat > WasmDroidShellApp.swift <<'EOF'
-          import SwiftUI
-          import WebKit
-
-          @main
-          struct WasmDroidShellApp: App {
-              var body: some Scene {
-                  WindowGroup {
-                      WebView(url: URL(string: "https://wasmdroid.dev")!)
-                  }
-              }
-          }
-
-          struct WebView: UIViewRepresentable {
-              let url: URL
-              func makeUIView(context: Context) -> WKWebView {
-                  let webView = WKWebView()
-                  webView.load(URLRequest(url: url))
-                  return webView
-              }
-              func updateUIView(_ uiView: WKWebView, context: Context) {}
-          }
-          EOF
-
-          # ---- Xcode project (সর্বনিম্ন) ----
           cat > project.yml <<'EOF'
-          name: WasmDroidShell
+          name: App
           options:
             bundleIdPrefix: com.example
             deploymentTarget:
               iOS: "15.0"
           targets:
-            WasmDroidShell:
+            App:
               type: application
               platform: iOS
-              sources:
-                - path: .
+              sources: [App.swift]
               info:
                 path: Info.plist
               settings:
                 base:
-                  PRODUCT_BUNDLE_IDENTIFIER: com.example.wasmdroidshell
+                  PRODUCT_BUNDLE_IDENTIFIER: com.example.wasmdroid
                   CODE_SIGNING_ALLOWED: NO
                   CODE_SIGNING_REQUIRED: NO
           EOF
 
-          # xcodegen ইনস্টল ও প্রজেক্ট জেনারেট
           brew install xcodegen
           xcodegen generate
 
-      - name: Build unsigned .app (device, no signing)
+      - name: Build unsigned .app (no signing)
         run: |
-          cd WasmDroidShell
+          cd App
           xcodebuild \
-            -project WasmDroidShell.xcodeproj \
-            -scheme WasmDroidShell \
+            -project App.xcodeproj \
+            -scheme App \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
             build
 
       - name: Package unsigned IPA
         run: |
-          cd WasmDroidShell
-          APP_PATH=$(find build/Build/Products/Release-iphoneos -name 'WasmDroidShell.app' -maxdepth 1 | head -1)
-          test -d "$APP_PATH"
+          cd App
+          APP=$(find build/Build/Products/Release-iphoneos -name '*.app' -maxdepth 1 | head -1)
+          test -d "$APP"
           mkdir -p Payload
-          cp -R "$APP_PATH" Payload/
-          zip -qr WasmDroidShell-unsigned.ipa Payload
-          echo "IPA তৈরি হয়েছে:"
-          ls -lh WasmDroidShell-unsigned.ipa
+          cp -R "$APP" Payload/
+          zip -qr App-unsigned.ipa Payload
+          ls -lh App-unsigned.ipa
 
-      - name: Upload unsigned IPA
+      - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: WasmDroidShell-unsigned-ipa
-          path: WasmDroidShell/WasmDroidShell-unsigned.ipa
+          name: wasmdroid-unsigned-ipa
+          path: App/App-unsigned.ipa
