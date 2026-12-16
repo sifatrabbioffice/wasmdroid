@@ -1,154 +1,152 @@
-name: wasmdroid — full build (fix KW_KERNEL match + KW_DISTROS fallback)
+name: Build unsigned wasmdroid WKWebView IPA
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
-  pages: write
-  id-token: write
-
-concurrency:
-  group: pages
-  cancel-in-progress: false
-
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: macos-latest
     steps:
-      - name: Checkout (with unkernel submodule)
+      - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      # এই ধাপে project.yml ও App.swift ফাইল দুটি স্বয়ংক্রিয়ভাবে তৈরি হবে
+      - name: Write project.yml and App.swift
+        uses: actions/github-script@v7
         with:
-          submodules: recursive
+          script: |
+            const fs = require('fs');
 
-      - name: Initialize unkernel submodule
-        run: git submodule update --init --recursive
+            // YAML ব্লক স্ক্যালারের ইনডেন্টেশন সরানোর জন্য
+            function dedent(str) {
+              const lines = str.split('\n');
+              const nonEmpty = lines.filter(l => l.trim().length > 0);
+              const minIndent = Math.min(
+                ...nonEmpty.map(l => (l.match(/^ */) || [''])[0].length)
+              );
+              return lines.map(l => l.slice(minIndent)).join('\n');
+            }
 
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
+            // --- project.yml ---
+            // deploymentTarget: iOS 27.0 (JSPI-এর জন্য আবশ্যক)
+            // যদি রানারে iOS 27 SDK না থাকে, তবে "27.0" এর বদলে "18.0" দিন
+            // (কিন্তু тогда wasmdroid চলবে না)
+            const projectYml = dedent(`
+            name: WasmdroidWrapper
+            options:
+              bundleIdPrefix: local.wasmdroid
+              deploymentTarget:
+                iOS: "27.0"
+            settings:
+              base:
+                SWIFT_VERSION: "5.9"
+            targets:
+              WasmdroidWrapper:
+                type: application
+                platform: iOS
+                sources:
+                  - Sources
+                settings:
+                  base:
+                    PRODUCT_BUNDLE_IDENTIFIER: local.wasmdroid.wrapper
+                    MARKETING_VERSION: "1.0"
+                    CURRENT_PROJECT_VERSION: "1"
+                    TARGETED_DEVICE_FAMILY: "1,2"
+                    CODE_SIGN_IDENTITY: ""
+                    CODE_SIGNING_REQUIRED: "NO"
+                    CODE_SIGNING_ALLOWED: "NO"
+                info:
+                  path: Sources/Info.plist
+                  properties:
+                    CFBundleDisplayName: Wasmdroid
+                    CFBundleShortVersionString: "1.0"
+                    UILaunchScreen: {}
+                    UISupportedInterfaceOrientations:
+                      - UIInterfaceOrientationPortrait
+                      - UIInterfaceOrientationLandscapeLeft
+                      - UIInterfaceOrientationLandscapeRight
+                    UIRequiresFullScreen: true
+            schemes:
+              WasmdroidWrapper:
+                build:
+                  targets:
+                    WasmdroidWrapper: all
+                archive:
+                  config: Release
+            `);
+            fs.writeFileSync('project.yml', projectYml);
 
-      - name: Enable Corepack + pnpm 12.14.0
-        run: |
-          corepack enable
-          corepack prepare pnpm@12.14.0 --activate
+            // --- Sources/App.swift ---
+            const appSwift = dedent(`
+            import SwiftUI
+            import WebKit
 
-      - name: Setup Go 1.26.4
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.4'
+            @main
+            struct WasmdroidWrapperApp: App {
+                var body: some Scene {
+                    WindowGroup {
+                        ContentView()
+                    }
+                }
+            }
 
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential cmake make pkg-config \
-            wabt binaryen jq unzip curl ca-certificates
+            struct ContentView: View {
+                var body: some View {
+                    WebView(url: URL(string: "https://wasmdroid.dev")!)
+                        .ignoresSafeArea()
+                }
+            }
 
-      - name: Download release v0.0.1 assets
-        run: |
-          mkdir -p release-assets
-          cd release-assets
-          curl -fL -o wasmdroid-page.zip \
-            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/wasmdroid-page.zip
-          curl -fL -o android.erofs \
-            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/android-25b3694716302df8.erofs
-          unzip -q wasmdroid-page.zip -d page
+            struct WebView: UIViewRepresentable {
+                let url: URL
 
-      # 🔧 修正检测：KW_KERNEL 匹配 assets/unkernel-*.wasm
-      # KW_DISTROS 找不到时用空目录占位，让构建继续往下走
-      - name: Detect inputs inside release-assets
+                func makeUIView(context: Context) -> WKWebView {
+                    let config = WKWebViewConfiguration()
+                    config.websiteDataStore = .default()
+                    let webView = WKWebView(frame: .zero, configuration: config)
+                    webView.allowsBackForwardNavigationGestures = true
+                    webView.load(URLRequest(url: url))
+                    return webView
+                }
+
+                func updateUIView(_ uiView: WKWebView, context: Context) {}
+            }
+            `);
+            fs.mkdirSync('Sources', { recursive: true });
+            fs.writeFileSync('Sources/App.swift', appSwift);
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      # unsigned archive তৈরি (কোনো সার্টিফিকেট ছাড়াই)
+      - name: Build unsigned archive
         run: |
           set -euo pipefail
-          ROOT="$GITHUB_WORKSPACE/release-assets"
+          xcodebuild archive \
+            -project WasmdroidWrapper.xcodeproj \
+            -scheme WasmdroidWrapper \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/WasmdroidWrapper.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
 
-          # 默认内核：assets/unkernel-*.wasm（不是 unkernel-default.wasm）
-          KW_KERNEL=$(find "$ROOT" -type f -path '*/assets/unkernel-*.wasm' | head -1 || true)
-          echo "KW_KERNEL=$KW_KERNEL" >> "$GITHUB_ENV"
-
-          # distros 文件夹：发布版里大概率没有，兜底用空目录
-          KW_DISTROS=$(find "$ROOT" -type d -name 'distros' | head -1 || true)
-          if [ -z "$KW_DISTROS" ]; then
-            KW_DISTROS="$ROOT/__empty_distros__"
-            mkdir -p "$KW_DISTROS"
-            echo "::warning::release 里没有 distros 文件夹，使用空目录占位"
-          fi
-          echo "KW_DISTROS=$KW_DISTROS" >> "$GITHUB_ENV"
-
-          # virgl（已能正常检测到）
-          KW_GL=$(find "$ROOT" -type d \( -name 'virgl' -o -name 'virgl-*' \) | head -1 || true)
-          echo "KW_GL=$KW_GL" >> "$GITHUB_ENV"
-
-          # android kernel bundle
-          KERNEL=$(find "$ROOT" -type f -name 'unkernel.wasm' | head -1 || true)
-          echo "WASMDROID_ANDROID_KERNEL=$KERNEL" >> "$GITHUB_ENV"
-
-      - name: Build relay binaries (OUT outside repo)
+      # .app ফোল্ডারকে Payload/ এর ভেতরে রেখে zip করে .ipa বানানো
+      - name: Package unsigned IPA
         run: |
-          OUT=/tmp/wasmdroid-relay-bin
-          mkdir -p "$OUT"
-          bash relay/build.sh "$OUT"
+          set -euo pipefail
+          mkdir -p build/Payload
+          cp -R "build/WasmdroidWrapper.xcarchive/Products/Applications/WasmdroidWrapper.app" build/Payload/
+          cd build
+          zip -qry WasmdroidWrapper-unsigned.ipa Payload
 
-      - name: Install unkernel workspace dependencies
-        run: |
-          cd unkernel
-          pnpm install --frozen-lockfile
-
-      - name: Make build-site.sh executable
-        run: chmod +x site/build-site.sh
-
-      - name: Run build-site.sh
-        env:
-          WASMDROID_ANDROID_KERNEL: ${{ env.WASMDROID_ANDROID_KERNEL }}
-          WASMDROID_ANDROID_KERNEL_SHA256: ${{ vars.WASMDROID_ANDROID_KERNEL_SHA256 }}
-          WASMDROID_IMAGE_DIR: ${{ env.IMAGE_DIR }}
-          KW_KERNEL: ${{ env.KW_KERNEL }}
-          KW_DISTROS: ${{ env.KW_DISTROS }}
-          KW_GL: ${{ env.KW_GL }}
-          RELAY_BIN_DIR: /tmp/wasmdroid-relay-bin
-          WASMDROID_UNKERNEL: ./unkernel
-          SITE_DIR: site/dist
-        run: |
-          set -o pipefail
-          bash -x site/build-site.sh 2>&1 | tee build.log
-        continue-on-error: true
-
-      - name: Show build result
-        if: always()
-        run: |
-          echo "=== logs/build-site.log (tail) ==="
-          tail -80 logs/build-site.log 2>/dev/null || true
-          echo "=== site/dist check ==="
-          ls -la site/dist 2>/dev/null || echo "site/dist still missing"
-
-      - name: Upload logs (always)
-        if: always()
+      - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: build-logs
-          path: |
-            build.log
-            logs/build-site.log
-
-      - name: Upload Pages artifact (only if site/dist exists)
-        if: success() && hashFiles('site/dist/**') != ''
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: site/dist
-
-  deploy:
-    needs: build
-    if: success()
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          name: WasmdroidWrapper-unsigned-ipa
+          path: build/WasmdroidWrapper-unsigned.ipa
