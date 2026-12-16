@@ -1,4 +1,4 @@
-name: Build and Deploy wasmdroid to GitHub Pages
+name: wasmdroid — build & deploy (GitHub Pages attempt)
 
 on:
   push:
@@ -11,68 +11,46 @@ permissions:
   id-token: write
 
 concurrency:
-  group: "pages"
+  group: pages
   cancel-in-progress: false
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout (with unkernel submodule)
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Setup Node.js
+      # setup-node এখানে শুধু Node runtime-এর জন্য (assemble-site.mjs চালায়)।
+      # cache: 'npm' নেই — কারণ রুটে package-lock.json নেই।
+      - name: Setup Node.js (no npm cache)
         uses: actions/setup-node@v4
         with:
           node-version: '20'
-          cache: 'npm'
 
-      - name: Setup Emscripten (WASM toolchain)
-        uses: mymindstorm/setup-emsdk@v14
-        with:
-          version: 'latest'
-
-      - name: Install dependencies
+      # ⚠️ এই env vars গুলো wasmdroid-এর build-site.sh বাধ্যতামূলকভাবে চায়।
+      # GitHub repo → Settings → Variables → Actions-এ এগুলো সেট করুন।
+      - name: Build site
+        env:
+          WASMDROID_ANDROID_KERNEL: ${{ vars.WASMDROID_ANDROID_KERNEL }}
+          WASMDROID_IMAGE_DIR: ${{ vars.WASMDROID_IMAGE_DIR }}
+          KW_KERNEL: ${{ vars.KW_KERNEL }}
+          KW_DISTROS: ${{ vars.KW_DISTROS }}
+          KW_GL: ${{ vars.KW_GL }}
+          RELAY_BIN_DIR: ${{ vars.RELAY_BIN_DIR }}
+          WASMDROID_UNKERNEL: ./unkernel
+          SITE_DIR: site/dist
         run: |
-          if [ -f package.json ]; then
-            npm ci || npm install
-          fi
-
-      - name: Build wasmdroid
-        run: |
-          # রিপোতে package.json থাকলে npm build, নাহলে emcmake/make
-          if grep -q '"build"' package.json 2>/dev/null; then
-            npm run build
-          elif [ -f Makefile ]; then
-            emmake make
-          elif [ -f CMakeLists.txt ]; then
-            emcmake cmake -B build
-            emmake make -C build
-          else
-            echo "⚠️ No recognized build system, skipping build"
-          fi
-
-      - name: Prepare Pages artifact
-        run: |
-          mkdir -p _site
-          # Build output ফোল্ডার খুঁজে বের করে কপি করা
-          for dir in dist build out public www; do
-            if [ -d "$dir" ]; then
-              cp -r "$dir"/* _site/ 2>/dev/null || true
-            fi
-          done
-          # রুটে index.html থাকলে সেটাও কপি
-          [ -f index.html ] && cp index.html _site/ || true
-          [ -f index.wasm ] && cp index.wasm _site/ || true
-          echo "--- _site contents ---"
-          ls -la _site
+          bash site/build-site.sh
+          echo "--- build output ---"
+          ls -la site/dist
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: _site
+          path: site/dist
 
   deploy:
     needs: build
