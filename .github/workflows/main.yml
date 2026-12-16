@@ -1,4 +1,4 @@
-name: wasmdroid — build & deploy
+name: wasmdroid — full build attempt (will still fail without prebuilt artifacts)
 
 on:
   push:
@@ -23,67 +23,40 @@ jobs:
         with:
           submodules: recursive
 
-      # assemble-site.mjs (Node) চালায়, কিন্তু npm cache নেই — তাই cache: 'npm' নেই।
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '20'
 
-      # ⚠️ নিচের ৬টা var repo → Settings → Variables → Actions-এ সেট করা আবশ্যক।
-      - name: Verify required build inputs are set
-        env:
-          WASMDROID_ANDROID_KERNEL: ${{ vars.WASMDROID_ANDROID_KERNEL }}
-          WASMDROID_IMAGE_DIR: ${{ vars.WASMDROID_IMAGE_DIR }}
-          KW_KERNEL: ${{ vars.KW_KERNEL }}
-          KW_DISTROS: ${{ vars.KW_DISTROS }}
-          KW_GL: ${{ vars.KW_GL }}
-          RELAY_BIN_DIR: ${{ vars.RELAY_BIN_DIR }}
+      # রিলিজ v0.0.1 থেকে page zip ও image নামানোর চেষ্টা
+      - name: Download release assets (attempt)
         run: |
-          missing=0
-          for v in WASMDROID_ANDROID_KERNEL WASMDROID_IMAGE_DIR KW_KERNEL KW_DISTROS KW_GL RELAY_BIN_DIR; do
-            if [ -z "${!v:-}" ]; then
-              echo "::error::$v সেট করা নেই — wasmdroid রিপোতে এই প্রি-বিল্ট ফাইলগুলো দেওয়া নেই; unkernel/guest টুলিং দিয়ে আগে বানাতে হবে।"
-              missing=1
-            fi
-          done
-          exit $missing
+          mkdir -p release-assets
+          cd release-assets
+          curl -L -o wasmdroid-page.zip \
+            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/wasmdroid-page.zip
+          curl -L -o android.erofs \
+            https://github.com/Aditya1404Sal/wasmdroid/releases/download/v0.0.1/android-25b3694716302df8.erofs
+          unzip -q wasmdroid-page.zip -d page
+          ls -la page
+          ls -la
 
-      - name: Build site
+      # ⚠️ নিচের env var-গুলো রিলিজ থেকে সরাসরি পাওয়া যায় না:
+      # - android-wasmdroid.wasm (page zip-এ unkernel.wasm আছে, নাম আলাদা)
+      # - android.id (রিলিজে নেই)
+      # - KW_DISTROS ফোল্ডার (রিলিজে নেই)
+      # - RELAY_BIN_DIR (relay/build.sh আলাদা করে বিল্ড করতে হয়)
+      # তাই এই স্টেপটা ফেল করবেই।
+      - name: Attempt build-site.sh with release assets
         env:
-          WASMDROID_ANDROID_KERNEL: ${{ vars.WASMDROID_ANDROID_KERNEL }}
+          WASMDROID_ANDROID_KERNEL: release-assets/page/_android/unkernel.wasm
           WASMDROID_ANDROID_KERNEL_SHA256: ${{ vars.WASMDROID_ANDROID_KERNEL_SHA256 }}
-          WASMDROID_IMAGE_DIR: ${{ vars.WASMDROID_IMAGE_DIR }}
-          KW_KERNEL: ${{ vars.KW_KERNEL }}
-          KW_DISTROS: ${{ vars.KW_DISTROS }}
-          KW_GL: ${{ vars.KW_GL }}
-          RELAY_BIN_DIR: ${{ vars.RELAY_BIN_DIR }}
-          TURNSTILE_KEY: ${{ vars.TURNSTILE_KEY }}
-          KW_WISP: ${{ vars.KW_WISP }}
-          PREV_SITE: ${{ vars.PREV_SITE }}
-          RELEASE_DATE: ${{ vars.RELEASE_DATE }}
-          REMAP_JSON: ${{ vars.REMAP_JSON }}
+          WASMDROID_IMAGE_DIR: release-assets
+          KW_KERNEL: release-assets/page/assets/unkernel-default.wasm
+          KW_DISTROS: release-assets/page/assets/distros
+          KW_GL: release-assets/page/assets/virgl
+          RELAY_BIN_DIR: release-assets/relay-bin
           WASMDROID_UNKERNEL: ./unkernel
           SITE_DIR: site/dist
         run: |
           bash site/build-site.sh
-          echo "--- site/dist contents ---"
-          ls -la site/dist
-
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: site/dist
-
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
